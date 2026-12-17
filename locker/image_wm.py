@@ -12,12 +12,15 @@ from PIL import Image, ImageOps
 from reedsolo import ReedSolomonError, RSCodec
 from scipy.fft import dctn, idctn
 
+from locker import sync
+
 TOKEN_LEN = 8
 TAG_LEN = 4
 HDR_LEN = 2
 HDR_NSYM = 4
 HDR_BITS = (HDR_LEN + HDR_NSYM) * 8
 HEADER_FRACTION = 0.1
+PILOT_FRACTION = 0.1
 RS_CHUNK = 255
 MAX_MESSAGE = 0xFFFF
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
@@ -29,6 +32,7 @@ class Config:
     work_long_side: int = 1024
     min_repeat: int = 20
     coeffs: tuple[tuple[int, int], ...] = ((1, 4), (2, 3), (3, 2), (4, 1), (2, 2), (3, 3))
+    tile: int = 24
 
 
 @dataclass(frozen=True)
@@ -48,12 +52,12 @@ def new_token() -> bytes:
 
 def capacity(height: int, width: int, cfg: Config = Config()) -> int:
     n_hdr, n_msg = _slot_counts(height, width, cfg)
-    if n_hdr < HDR_BITS * cfg.min_repeat or _payload_bits(0) * cfg.min_repeat > n_msg:
+    if n_hdr < HDR_BITS * cfg.min_repeat or not _fits(0, n_msg, cfg):
         return -1
     lo, hi = 0, MAX_MESSAGE
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _payload_bits(mid) * cfg.min_repeat <= n_msg:
+        if _fits(mid, n_msg, cfg):
             lo = mid
         else:
             hi = mid - 1
@@ -78,30 +82,41 @@ def embed(rgb: np.ndarray, message: bytes, key: bytes, cfg: Config = Config()) -
 def extract(rgb: np.ndarray, key: bytes, cfg: Config = Config(), mask: np.ndarray | None = None) -> ExtractResult:
     y = rgb.astype(np.float32) @ LUMA
     hs, ws = _work_size(y.shape[0], y.shape[1], cfg)
-    blocks, _, _ = _blocks(cv2.resize(y, (ws, hs), interpolation=cv2.INTER_AREA))
+    valid = None
+    if mask is not None:
+        valid = _valid_blocks(cv2.resize(mask.astype(np.float32), (ws, hs), interpolation=cv2.INTER_AREA))
+    return _extract_y(cv2.resize(y, (ws, hs), interpolation=cv2.INTER_AREA), key, cfg, valid)
+
+
+def _extract_y(y: np.ndarray, key: bytes, cfg: Config, valid: np.ndarray | None = None) -> ExtractResult:
+    blocks, _, _ = _blocks(y)
     d = dctn(blocks, axes=(2, 3), norm="ortho")
     rows, cols = _coeff_index(cfg)
     c = d[:, :, rows, cols].reshape(-1)
-    hdr_slots, msg_slots, dither = _layout(key, c.size, cfg.step)
-    if hdr_slots.size < HDR_BITS * cfg.min_repeat:
-        return _FAIL
+    hdr_bit, msg_rank, dither, _ = _layout(key, cfg)
+    tidx = _tile_index(d.shape[0], d.shape[1], cfg)
     weights = np.ones(c.size, dtype=np.float32)
-    if mask is not None:
-        mb, _, _ = _blocks(cv2.resize(mask.astype(np.float32), (ws, hs), interpolation=cv2.INTER_AREA))
-        valid = mb.min(axis=(2, 3)) > 0.99
-        weights = np.repeat(valid[..., None], len(cfg.coeffs), axis=2).reshape(-1).astype(np.float32)
-    soft = (_qdist(c, dither + cfg.step / 2, cfg.step) - _qdist(c, dither, cfg.step)) * weights
-    hdr_votes = np.bincount(np.arange(hdr_slots.size) % HDR_BITS, weights=soft[hdr_slots], minlength=HDR_BITS)
+    if valid is not None:
+        weights = np.repeat(valid.reshape(-1), len(cfg.coeffs)).astype(np.float32)
+    dt = dither[tidx]
+    soft = (_qdist(c, dt + cfg.step / 2, cfg.step) - _qdist(c, dt, cfg.step)) * weights
+    hb = hdr_bit[tidx]
+    hs = hb >= 0
+    if weights[hs].sum() < HDR_BITS * cfg.min_repeat:
+        return _FAIL
+    hdr_votes = np.bincount(hb[hs], weights=soft[hs], minlength=HDR_BITS)
     try:
         length = int.from_bytes(bytes(RSCodec(HDR_NSYM).decode(_votes_to_bytes(hdr_votes))[0]), "big")
     except ReedSolomonError:
         return _FAIL
     n_bits = _payload_bits(length)
-    if msg_slots.size < n_bits * cfg.min_repeat:
+    mr = msg_rank[tidx]
+    ms = mr >= 0
+    if n_bits > _tile_counts(cfg)[1] or weights[ms].sum() < n_bits * cfg.min_repeat:
         return _FAIL
-    idx = np.arange(msg_slots.size) % n_bits
-    votes = np.bincount(idx, weights=soft[msg_slots], minlength=n_bits)
-    counts = np.maximum(np.bincount(idx, weights=weights[msg_slots], minlength=n_bits), 1)
+    idx = mr[ms] % n_bits
+    votes = np.bincount(idx, weights=soft[ms], minlength=n_bits)
+    counts = np.maximum(np.bincount(idx, weights=weights[ms], minlength=n_bits), 1)
     confidence = float(np.mean(np.abs(votes) / counts) / (cfg.step / 2))
     received = _votes_to_bytes(votes)
     n = length + TAG_LEN
@@ -130,7 +145,21 @@ def extract_blind(rgb: np.ndarray, key: bytes, cfg: Config = Config()) -> Extrac
                     return r
                 if r.confidence > best.confidence:
                     best = r
+    y = rgb.astype(np.float32) @ LUMA
+    _, _, dither, pilot = _layout(key, cfg)
+    ref = np.where(pilot, np.exp(2j * np.pi * dither / cfg.step), 0).reshape(cfg.tile, cfg.tile, len(cfg.coeffs))
+    for canon, mask in sync.align(y, _dct_kernels(cfg), ref, cfg.step):
+        r = _extract_y(canon, key, cfg, _valid_blocks(mask))
+        if r.valid:
+            return r
+        if r.confidence > best.confidence:
+            best = r
     return best
+
+
+def _valid_blocks(mask: np.ndarray) -> np.ndarray:
+    mb, _, _ = _blocks(mask)
+    return mb.min(axis=(2, 3)) > 0.99
 
 
 def _candidates(rgb: np.ndarray) -> list[np.ndarray]:
@@ -207,16 +236,49 @@ def _slot_counts(height: int, width: int, cfg: Config) -> tuple[int, int]:
     hs, ws = _work_size(height, width, cfg)
     n_slots = (hs // 8) * (ws // 8) * len(cfg.coeffs)
     n_hdr = int(n_slots * HEADER_FRACTION)
-    return n_hdr, n_slots - n_hdr
+    return n_hdr, n_slots - n_hdr - int(n_slots * PILOT_FRACTION)
 
 
-def _layout(key: bytes, n_slots: int, step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _fits(message_len: int, n_msg: int, cfg: Config) -> bool:
+    bits = _payload_bits(message_len)
+    return bits * cfg.min_repeat <= n_msg and bits <= _tile_counts(cfg)[1]
+
+
+def _tile_counts(cfg: Config) -> tuple[int, int]:
+    n = cfg.tile * cfg.tile * len(cfg.coeffs)
+    n_hdr = int(n * HEADER_FRACTION)
+    return n_hdr, n - n_hdr - int(n * PILOT_FRACTION)
+
+
+def _tile_index(n_rows: int, n_cols: int, cfg: Config) -> np.ndarray:
+    t, k = cfg.tile, len(cfg.coeffs)
+    r, c = np.arange(n_rows) % t, np.arange(n_cols) % t
+    return ((r[:, None, None] * t + c[None, :, None]) * k + np.arange(k)[None, None, :]).reshape(-1)
+
+
+def _layout(key: bytes, cfg: Config) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     seed = int.from_bytes(hmac.new(key, b"layout", hashlib.sha256).digest()[:8], "big")
     rng = np.random.default_rng(seed)
-    perm = rng.permutation(n_slots)
-    dither = rng.uniform(0, step, n_slots).astype(np.float32)
-    n_hdr = int(n_slots * HEADER_FRACTION)
-    return perm[:n_hdr], perm[n_hdr:], dither
+    n = cfg.tile * cfg.tile * len(cfg.coeffs)
+    perm = rng.permutation(n)
+    dither = rng.uniform(0, cfg.step, n)
+    dither = np.where(dither < cfg.step / 2, cfg.step / 4, 3 * cfg.step / 4).astype(np.float32)
+    n_pilot = int(n * PILOT_FRACTION)
+    n_hdr, n_msg = _tile_counts(cfg)
+    pilot = np.zeros(n, dtype=bool)
+    pilot[perm[:n_pilot]] = True
+    hdr_bit = np.full(n, -1)
+    hdr_bit[perm[n_pilot:n_pilot + n_hdr]] = np.arange(n_hdr) % HDR_BITS
+    msg_rank = np.full(n, -1)
+    msg_rank[perm[n_pilot + n_hdr:]] = np.arange(n_msg)
+    return hdr_bit, msg_rank, dither, pilot
+
+
+def _dct_kernels(cfg: Config) -> np.ndarray:
+    x = np.arange(8)
+    basis = np.cos(np.pi * (2 * x[None, :] + 1) * x[:, None] / 16) * np.sqrt(2 / 8)
+    basis[0] /= np.sqrt(2)
+    return np.stack([np.outer(basis[u], basis[v]) for u, v in cfg.coeffs]).astype(np.float32)
 
 
 def _qdist(c: np.ndarray, offset: np.ndarray, step: float) -> np.ndarray:
@@ -237,14 +299,16 @@ def _embed_y(y: np.ndarray, message: bytes, key: bytes, cfg: Config) -> np.ndarr
     d = dctn(blocks, axes=(2, 3), norm="ortho")
     rows, cols = _coeff_index(cfg)
     c = d[:, :, rows, cols].reshape(-1)
-    hdr_slots, msg_slots, dither = _layout(key, c.size, cfg.step)
+    hdr_bit, msg_rank, dither, _ = _layout(key, cfg)
     hdr_bits, msg_bits = _encode_message(key, message)
-    if hdr_slots.size < HDR_BITS * cfg.min_repeat or msg_slots.size < msg_bits.size * cfg.min_repeat:
+    n_hdr = int(c.size * HEADER_FRACTION)
+    if n_hdr < HDR_BITS * cfg.min_repeat or not _fits(len(message), c.size - n_hdr - int(c.size * PILOT_FRACTION), cfg):
         raise ValueError(f"message of {len(message)} bytes does not fit with min_repeat={cfg.min_repeat}")
-    bits = np.empty(c.size, dtype=np.float32)
-    bits[hdr_slots] = hdr_bits[np.arange(hdr_slots.size) % HDR_BITS]
-    bits[msg_slots] = msg_bits[np.arange(msg_slots.size) % msg_bits.size]
-    offset = dither + bits * (cfg.step / 2)
+    tile_bits = np.zeros(hdr_bit.size, dtype=np.float32)
+    tile_bits[hdr_bit >= 0] = hdr_bits[hdr_bit[hdr_bit >= 0]]
+    tile_bits[msg_rank >= 0] = msg_bits[msg_rank[msg_rank >= 0] % msg_bits.size]
+    tidx = _tile_index(d.shape[0], d.shape[1], cfg)
+    offset = dither[tidx] + tile_bits[tidx] * (cfg.step / 2)
     d[:, :, rows, cols] = (cfg.step * np.round((c - offset) / cfg.step) + offset).reshape(d.shape[0], d.shape[1], -1)
     delta = np.zeros_like(y)
     delta[:h, :w] = _unblocks(idctn(d, axes=(2, 3), norm="ortho") - blocks, h, w)

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from resilience.attacks import THRESHOLDS
 
-CATEGORIES = ("quality", "platform", "attacker", "adversarial", "collusion", "real")
+CATEGORIES = ("quality", "platform", "attacker", "adversarial", "collusion", "real", "stegattack")
 
 
 def write_report(rows: list[dict], out: Path) -> None:

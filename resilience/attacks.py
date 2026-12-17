@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from locker import image_wm as wm
+from resilience import stegattack
 
 Fn = Callable[[Image.Image], Image.Image]
 THRESHOLDS = {"must": 0.95, "should": 0.80, "info": None}
@@ -221,4 +222,19 @@ ADVERSARIAL = [
     Attack("rewatermark_other_key", "adversarial", "info", rewatermark),
 ]
 
-ATTACKS = PLATFORM + ATTACKER + ADVERSARIAL
+
+def _stegattack_fn(profile: str) -> Fn:
+    def f(im: Image.Image) -> Image.Image:
+        img = np.asarray(im)
+        result = stegattack.run(img, stegattack.profiles()[profile], ssim_min=0.90)
+        return Image.fromarray(result.image)
+    return f
+
+
+STEGATTACK = [
+    Attack("steg_quick", "stegattack", "info", _stegattack_fn("quick")),
+    Attack("steg_robust", "stegattack", "info", _stegattack_fn("robust")),
+    Attack("steg_extreme", "stegattack", "info", _stegattack_fn("extreme")),
+]
+
+ATTACKS = PLATFORM + ATTACKER + ADVERSARIAL + STEGATTACK
