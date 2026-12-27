@@ -36,13 +36,13 @@ def marked(image):
 
 
 @pytest.mark.parametrize("profile", ["quick", "robust", "extreme"])
-def test_pipeline_breaks_watermark(profile, marked):
-    """Each profile should either destroy the watermark or corrupt it."""
+def test_watermark_survives_pipeline(profile, marked):
+    """The watermark must survive every profile within the SSIM budget."""
     img, token = marked
     result = stegattack.run(img, stegattack.profiles()[profile], ssim_min=0.90)
     r = wm.extract_blind(result.image, KEY)
-    assert not r.valid or r.message != token, (
-        f"{profile}: watermark survived (valid={r.valid}, message={r.message!r})"
+    assert r.valid and r.message == token, (
+        f"{profile}: watermark lost (valid={r.valid}, message={r.message!r})"
     )
 
 
