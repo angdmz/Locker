@@ -82,6 +82,27 @@ def test_individual_attacks(image):
         assert out.dtype == np.uint8, f"{fn.__name__} changed dtype"
 
 
+@pytest.mark.parametrize("shape", [(64, 48), (63, 47)])
+def test_dwt_threshold_perfect_reconstruction(shape):
+    """2x2-constant blocks have zero detail subbands -> output == input."""
+    rng = np.random.default_rng(1)
+    h, w = shape
+    blocks = rng.integers(0, 256, ((h + 1) // 2, (w + 1) // 2, 3), dtype=np.uint8)
+    img = blocks.repeat(2, axis=0).repeat(2, axis=1)[:h, :w]
+    out = stegattack.dwt_threshold(img, 0.5)
+    assert out.shape == img.shape
+    assert np.abs(out.astype(int) - img.astype(int)).max() <= 1
+
+
+@pytest.mark.parametrize("profile", ["robust", "extreme"])
+def test_dwt_step_is_applied(profile, marked):
+    """The dwt step must actually run (not be skipped by an exception)."""
+    img, _ = marked
+    result = stegattack.run(img, stegattack.profiles()[profile], ssim_min=0.90)
+    dwt = [s for s in result.steps if s.name == "dwt"]
+    assert dwt and dwt[0].ok and dwt[0].intensity > 0
+
+
 def test_ssim_and_psnr_metrics(image):
     """Metrics should be sane: identical -> SSIM~1, PSNR=inf; noisy -> lower."""
     assert stegattack.ssim(image, image) > 0.999

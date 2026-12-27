@@ -238,6 +238,7 @@ def _haar_dwt_threshold_luma(img: np.ndarray, intensity: float) -> np.ndarray:
     d2 = (s - dx - dy + dd) / 2
     rec = (
         np.stack([a2, b2, c2, d2], axis=-1)
+        .reshape(ph // 2, pw // 2, 2, 2)
         .transpose(0, 2, 1, 3)
         .reshape(ph, pw)[:h, :w]
     )

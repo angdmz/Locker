@@ -5,6 +5,8 @@ ANALYSIS_SIDE = 1024
 MIN_SCALE = 0.3
 MAX_CANON = 3000
 MIN_Z = 8.0
+MIN_LOCK = 6.0
+SEARCH_SIDE = 512
 
 
 def align(y: np.ndarray, kernels: np.ndarray, ref: np.ndarray, q: float,
@@ -13,7 +15,11 @@ def align(y: np.ndarray, kernels: np.ndarray, ref: np.ndarray, q: float,
     s0 = min(1.0, ANALYSIS_SIDE / max(y.shape))
     a = y if s0 >= 1 else cv2.resize(y, (round(y.shape[1] * s0), round(y.shape[0] * s0)), interpolation=cv2.INTER_AREA)
     lat = lattice(highpass(a), p)
-    lats = [_refine_lattice(a, lat, p, kernels, ref, q)] if lat is not None else _scale_search(a, p, kernels, ref, q)
+    if lat is None:
+        lats = _scale_search(a, p, kernels, ref, q)
+    else:
+        refined = _refine_lattice(a, lat, p, kernels, ref, q)
+        lats = [] if refined is None else [refined]
     found = []
     for lat in lats:
         canon, mask = _warp(a, lat / p)
@@ -99,8 +105,8 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
         r = np.deg2rad(deg)
         return np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])
 
-    def probe(A: np.ndarray) -> float:
-        canon, mask = _warp(a, A)
+    def probe(A: np.ndarray, img: np.ndarray = a) -> float:
+        canon, mask = _warp(img, A)
         if canon is None:
             return -np.inf
         return _locate(canon, mask, kernels, ref, q)[0]
@@ -116,35 +122,45 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
             ds, dd = ds / 3, dd / 3
         return bs, bd
 
+    sub = _center_crop(a, SEARCH_SIDE)
     cand = []
     best = -np.inf
     for s in np.geomspace(0.6, 1.6, 60):
-        score = probe(s * np.eye(2))
+        score = probe(s * np.eye(2), sub)
         if score > best:
             best, bs = score, s
-    if best > -np.inf:
+    if best >= MIN_LOCK:
         s, d = refine(bs, 0.0, dd=0.0)
         cand.append(s * rot(d) * p)
     best, bs, bd = -np.inf, 1.0, 0.0
     for s in np.geomspace(0.85, 1.18, 8):
         for d in (-7, -5, -3, -1, 1, 3, 5, 7):
-            score = probe(s * rot(d))
+            score = probe(s * rot(d), sub)
             if score > best:
                 best, bs, bd = score, s, d
-    if best > -np.inf:
+    if best >= MIN_LOCK:
         s, d = refine(bs, bd)
         cand.append(s * rot(d) * p)
     return cand
 
 
+def _center_crop(a: np.ndarray, side: int) -> np.ndarray:
+    h, w = a.shape
+    ch, cw = min(h, side), min(w, side)
+    y0, x0 = (h - ch) // 2, (w - cw) // 2
+    return a[y0:y0 + ch, x0:x0 + cw]
+
+
 def _refine_lattice(a: np.ndarray, lat: np.ndarray, p: int, kernels: np.ndarray,
-                    ref: np.ndarray, q: float) -> np.ndarray:
+                    ref: np.ndarray, q: float) -> np.ndarray | None:
     A0 = lat / p
     canon, mask = _warp(a, A0)
     if canon is None:
         return lat
-    t0 = max(range(8), key=lambda t: _locate(_dihedral(canon, t), _dihedral(mask, t),
-                                            kernels, ref, q)[0])
+    scores = [_locate(_dihedral(canon, t), _dihedral(mask, t), kernels, ref, q)[0] for t in range(8)]
+    t0 = int(np.argmax(scores))
+    if scores[t0] < MIN_LOCK:
+        return None
     best, best_A = -np.inf, A0
     for k in range(-3, 4):
         for j in range(-3, 4):
