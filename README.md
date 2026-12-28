@@ -43,7 +43,7 @@ docker run --rm -v "${PWD}:/app" -w /app locker-poc pytest tests/test_resilience
 docker run --rm -v "${PWD}:/app" -w /app locker-poc python -m tools.sweep --blind --attacks none,crop_10,rotate_5,instagram_feed_4x5 --n 12
 
 # Capacidad vs robustez
-docker run --rm -v "${PWD}:/app" -w /app locker-poc python -m resilience.capacity testdata/photos
+docker run --rm -v "${PWD}:/app" -w /app locker-poc python -m resilience.capacity testdata/photos --n 6
 ```
 
 `docker build` solo hace falta si cambia `requirements.txt` (el código se monta con `-v`).
@@ -426,6 +426,7 @@ Contexto: corpus de 45 fotos, extracción **ciega**, reporte en `reports/resilie
 |---|---|---|
 | `test_imperceptibility` | PSNR(original, marcada tras JPEG Q95) en todo el corpus | mínimo ≥ 42 dB |
 | `test_no_false_positives` | (a) originales sin marcar con `extract_blind`; (b) marcadas con **otra clave**, con `extract` directo | nunca `valid` |
+| `test_no_false_positives_blind_other_key` | Marcadas con **otra clave**, con `extract_blind` (pasa por la sync y el respaldo) | nunca `valid`, `message = None` |
 | `test_attack[*]` | 47 ataques de `ATTACKS` × 45 fotos; guarda una muestra por ataque en `reports/samples` | por imagen: `message ∈ {None, token}`; por ataque: tasa ≥ umbral del tier |
 | `test_collusion[k]` | k ∈ {2,3,5}, 3 fotos, promedio de copias | nunca un token fuera de los colusores; tasa informativa |
 | `test_real_platform[*]` | Archivos realmente descargados de plataformas (`testdata/real/manifest.json`) | token exacto (must). **Hoy sin casos** |
@@ -454,7 +455,7 @@ contradice el objetivo del proyecto. Se invirtió a `test_watermark_survives_pip
 | Herramienta | Contexto | Salida |
 |---|---|---|
 | `tools/sweep.py` | N fotos, ataques elegidos, extracción directa o `--blind`, overrides de `Config` | Por foto: `1` ok · `0` retícula detectada pero decodificación fallida · `-` retícula no detectada; PSNR mín/medio y tiempo máximo de extracción |
-| `resilience/capacity.py` | Clave y mensaje **aleatorios por prueba**, tamaños 8…1024 bytes, `min_repeat = 1` | `reports/capacity.{csv,md}`: éxito y `ecc_used` por tamaño × ataque, conteo de decodificaciones erróneas (`WRONG`) |
+| `resilience/capacity.py` | Clave y mensaje **aleatorios por prueba**, tamaños 8…1024 bytes, `min_repeat = 1`, `--n` fotos espaciadas en el corpus | `reports/capacity.{csv,md}`: éxito y `ecc_used` por tamaño × ataque, conteo de decodificaciones erróneas (`WRONG`) |
 | `stegattack` CLI | Una imagen, un perfil, `--ssim-min` | Imagen atacada + SSIM/PSNR por paso |
 
 ### 5.6 Métricas que se registran por celda
@@ -749,13 +750,27 @@ Los tokens son aleatorios por corrida: diferencias de 1–3 fotos (2–7 %) entr
 | Colusión k = 2, 3, 5 | 0 % | No se recupera ningún colusor, pero tampoco se acusa a un inocente |
 | `steg_quick` / `steg_robust` / `steg_extreme` | 100 % / 100 % / 93 % | Con DWT activo, 45 fotos, misma corrida que el resto. Confianza media 0.75 / 0.54 / 0.26 |
 
-### 8.4 Capacidad vs robustez (`reports/capacity.md`, 1 foto, 3 pruebas por celda)
+### 8.4 Capacidad vs robustez (`reports/capacity.md`, 2026-12-28, 6 fotos, 2 pruebas por celda)
 
-- Hasta 256 bytes el mensaje sobrevive a todos los ataques medidos salvo `discord_webp`.
-- `discord_webp` falla desde 32 bytes. Esa corrida usa `min_repeat = 1` y es **anterior** o
-  de fecha desconocida respecto del fix de dither; hay que repetirla.
-- Desde 512 bytes (≤ 9 repeticiones por bit) empiezan a fallar WhatsApp, captura y re-subidas.
-- El token de producción (8 bytes) tiene un margen de repetición de ~2 órdenes de magnitud.
+Código actual (mosaico + dither), `min_repeat = 1`, `--n 6`. La corrida anterior (1 foto,
+hasta 1024 bytes) era previa al mosaico y quedó en `reports/capacity_old_1photo.md`.
+
+| bytes | reps/bit | none | whatsapp | instagram | discord_webp | screenshot | reupload_5 | jpeg_50 | crop_10 | mirror |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | 276 | 100 % | 100 % | 92 % | 100 % | 100 % | 100 % | 100 % | 83 % | 100 % |
+| 32 | 102 | 100 % | 100 % | 83 % | 100 % | 92 % | 100 % | 100 % | 83 % | 100 % |
+| 64 | 54 | 100 % | 100 % | 92 % | 83 % | 92 % | 100 % | 100 % | 83 % | 100 % |
+| 128 | 28 | 100 % | 100 % | 92 % | **50 %** (ecc 0.93) | **67 %** | 100 % (ecc 0.45) | 100 % | 75 % | 100 % |
+
+- **Tope duro de 213 bytes** (187 con `min_repeat = 20`), igual para todas las fotos: el payload
+  tiene que entrar en un mosaico (2766 slots de mensaje). 256 bytes o más no entran.
+- `discord_webp` ahora aguanta hasta 32 bytes al 100 % (antes del dither fallaba desde 32);
+  cae desde 64 y es el ataque que limita la capacidad, junto con `screenshot_then_whatsapp`.
+- El 83 % de `crop_10` es **una sola foto** (`707561360…`, 1206×2144) que falla con cualquier
+  tamaño y también con `min_repeat = 20`: es sync, no capacidad (coincide con el 96 % de la
+  suite). Lo de `instagram` (1 de 12 pruebas) no se reprodujo con clave fija: ruido de clave/token.
+- El token de producción (8 bytes) tiene ~276 repeticiones por bit; hasta 32 bytes no hay
+  pérdida atribuible al tamaño.
 
 ---
 
@@ -767,11 +782,13 @@ Los tokens son aleatorios por corrida: diferencias de 1–3 fotos (2–7 %) entr
 3. **Semillas fijas** en ruido y LSB: subestiman la varianza entre fotos.
 4. **`run()` solo baja la intensidad**: no modela a un atacante que la sube hasta agotar el
    presupuesto de calidad (nivel F).
-5. **`test_no_false_positives` con otra clave usa `extract` directo**, no `extract_blind`;
-   no cubre falsos positivos a través de la sync con clave equivocada.
+5. ~~**`test_no_false_positives` con otra clave usa `extract` directo**~~. Cubierto por
+   `test_no_false_positives_blind_other_key` (45 fotos, 0 falsos positivos). Sigue sin cubrirse
+   otra clave sobre imágenes **atacadas**.
 6. **Plataformas simuladas**, no reales (A3); `test_real_platform` está vacío.
 7. **Corpus de 45 fotos** de un solo origen; la sync depende del contenido (P8).
-8. **Capacidad** medida con 1 foto y `min_repeat = 1`.
+8. **Capacidad** medida con 6 fotos y 2 pruebas por celda (`min_repeat = 1`): baja resolución
+   estadística (cada prueba vale 8 %).
 9. **Tiempo de `extract_blind`**: hasta ~13.5 s por imagen cuando se usa el respaldo de sync.
 10. **Ataques conocidos sin cubrir**: transplante (H6), re-cuantización de caja blanca (H7),
     regeneración generativa, deformaciones locales (elástica con período corto, perspectiva).

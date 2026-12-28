@@ -14,7 +14,7 @@ PSNR ≥ 42 dB, no tocar `THRESHOLDS`, `test_stegattack.py` completo, un cambio 
 |---|---|---|---|
 | 1 | ~~Sincronización geométrica: `instagram_feed_4x5` (67 %), `crop_10` (87 %) en `must`; `rotate_2`, `rotate_5`, `crop_mirror_filter_jpeg` en `should`~~ | **Hecho 2026-12-28**: suite completa 52 passed / 1 skipped, ningún fallo contra umbral (`reports/resilience_2026-12-28_1310.md`). Mejoras opcionales en §2 (tiempo del barrido de ángulo, ideas pendientes de 2.1/2.2) | §2 |
 | 2 | ~~Regenerar la suite completa con el código actual, incluidos `steg_*` en la misma corrida~~ | Hecho 2026-12-28: `reports/resilience_2026-12-28.md` | §3 |
-| 3 | Deuda de evaluación (capacidad, plataformas reales, falsos positivos con sync) | Amenazas a la validez (`README.md` §9) | §3 |
+| 3 | Deuda de evaluación: ~~capacidad~~, ~~falsos positivos con sync~~ (hechos 2026-12-28); **falta plataformas reales** (requiere subir/descargar a mano) | Amenazas a la validez (`README.md` §9) | §3 |
 | 4 | Implementar la estrategia de resistencia (niveles A–F, H) | `README.md` §7 | §4 |
 | 5 | Registro de ventas + verificación forense | Sin esto, un transplante lleva a una atribución incorrecta | §4, paso 5 |
 | 6 | Nivel G (IA), opcional | Solo reporte | §4, paso 4 |
@@ -144,10 +144,19 @@ dos refinamientos de 0.125° y 0.0625°). Si traba, se saltea la grilla gruesa. 
 
 ## 3. Deuda de evaluación
 
-- [ ] Suite completa con el código actual y `steg_*` en la misma corrida; actualizar `README.md` §8.
-- [ ] Repetir `resilience.capacity` después del fix de dither y con más de 1 foto.
-- [ ] Cargar casos reales en `testdata/real/manifest.json` para `test_real_platform`.
-- [ ] Cubrir falsos positivos con **otra clave** a través de `extract_blind` (hoy solo `extract` directo).
+- [x] Suite completa con el código actual y `steg_*` en la misma corrida; actualizar `README.md` §8.
+- [x] Repetir `resilience.capacity` después del fix de dither y con más de 1 foto (`--n 6`,
+      `README.md` §8.4). Tope real: 213 bytes (un mosaico). Pendiente opcional: investigar la foto
+      `707561360…`, que falla `crop_10` con cualquier tamaño de mensaje.
+- [ ] Cargar casos reales en `testdata/real/manifest.json` para `test_real_platform`. Pasos:
+      1. Marcar con la clave de test: `docker run --rm -e LOCKER_KEY=<64 hex, por defecto 11×32> -v "${PWD}:/app" -w /app locker-poc python -m locker.protect testdata/photos/<foto> <mensaje> -o testdata/real/<foto>_marked.jpg`.
+      2. Subir la marcada a cada plataforma (WhatsApp estándar/HD, Instagram feed/historia,
+         Discord, Telegram, X) y descargar lo que entrega la plataforma a `testdata/real/`.
+      3. Agregar `{"file": "<descargado>", "message_hex": "<mensaje en hex>"}` a `manifest.json`
+         (lista JSON). Si usás otra clave, pasala también como `LOCKER_TEST_KEY` al correr pytest.
+- [x] Cubrir falsos positivos con **otra clave** a través de `extract_blind`:
+      `test_no_false_positives_blind_other_key` (45 fotos, pasa, ~12 min). Falta: otra clave
+      sobre imágenes atacadas.
 - [ ] `stegattack.jpeg_recompress` codifica RGB como BGR. Para el plan de resistencia usá
       `attacks.jpeg(q)` (Pillow). No lo cambies sin revisar `tests/test_stegattack.py`.
 - [ ] Semillas fijas en `stegattack.gauss_noise`, `lsb_random` y `attacks.noise`: en el plan
@@ -540,3 +549,5 @@ celdas rojas en "Resultado".
 | 2026-12-28 | `_scale_search.probe`: máximo de `_locate` sobre `t ∈ {0, 4}` | sweep: los 6 de siempre + crop_mirror_filter_jpeg; `-k "crop_mirror or mirror or crop_10"` (45 fotos) | sweep: todo 12/12 (crop_mirror 8→12), PSNR min 43.5, **16.1 s**; 45 fotos: crop_mirror 56→**91 %**, crop_10 98 %, mirror 100 %, sin acusaciones falsas; tests rápidos 23 passed | sí |
 | 2026-12-28 | `_scale_search`: `probe` devuelve `(score, t)`; `refine` y refinamientos de ángulo usan solo el `t` ganador | 6 ataques (crop_10, rotate_2/5, instagram, screenshot, crop_mirror) × 12 fotos, tiempo y llamadas a `_locate` por foto | 72/72 ok; respaldo de escala 184 → 156 llamadas, instagram con retícula rechazada 192 → 164; máx **16.2 → 13.5 s**; tests rápidos 23 passed | sí |
 | 2026-12-28 | suite completa tras los dos cambios de `_scale_search` (45 fotos, 2 h 1 min) | todos | **52 passed / 1 skipped**, sin acusaciones falsas. crop_mirror 56→**96 %**, instagram 98 %, crop_10 96 %, crop_25 96 %, rotate_2/5 98 %, screenshot_then_whatsapp 93 %; resto dentro de ±1–3 fotos (tokens aleatorios). `reports/resilience_2026-12-28_1310.md`, log `reports/suite_2026-12-28_1310.log` | — |
+| 2026-12-28 | nuevo `test_no_false_positives_blind_other_key` (marcadas + otra clave por `extract_blind`) | 45 fotos | pasa, 0 falsos positivos; 727 s (~16 s/foto, con CPU compartida con capacity). `test_no_false_positives` sigue pasando (896 s) | sí |
+| 2026-12-28 | `resilience.capacity --n 6` (código actual; `--n` nuevo: fotos espaciadas) | 9 ataques × 8…1024 bytes × 2 pruebas | tope 213 bytes (un mosaico; ≥ 256 no entran). discord_webp 100 % hasta 32 bytes, 83 % en 64, 50 % en 128; screenshot 67 % en 128. crop_10 83 % fijo = foto `707561360…` (falla también con `min_repeat=20` y clave fija → sync). Viejo reporte en `reports/capacity_old_1photo.md` | sí |

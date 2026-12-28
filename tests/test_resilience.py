@@ -35,6 +35,13 @@ def test_no_false_positives(corpus):
         assert not wm.extract(wm.load(io.BytesIO(marked)), other).valid, p.name
 
 
+def test_no_false_positives_blind_other_key(corpus):
+    other = os.urandom(32)
+    for p, marked, _ in corpus:
+        r = wm.extract_blind(wm.load(io.BytesIO(marked)), other)
+        assert not r.valid and r.message is None, p.name
+
+
 @pytest.mark.parametrize("attack", ATTACKS, ids=lambda a: a.id)
 def test_attack(attack, corpus):
     ok, conf = 0, []

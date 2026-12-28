@@ -92,9 +92,12 @@ def main(argv=None) -> None:
     p.add_argument("--attacks", nargs="+", default=DEFAULT_ATTACKS)
     p.add_argument("--trials", type=int, default=2)
     p.add_argument("--min-repeat", type=int, default=1)
+    p.add_argument("--n", type=int, default=0, help="use n photos evenly spaced in the folder (0 = all)")
     p.add_argument("--out", default="reports")
     a = p.parse_args(argv)
     photos = _photos(Path(a.path))
+    if a.n and a.n < len(photos):
+        photos = photos[::len(photos) // a.n][:a.n]
     cfg = wm.Config(min_repeat=a.min_repeat)
     rows = run(photos, a.sizes, a.attacks, a.trials, cfg)
     write(rows, ["none"] + [x for x in a.attacks if x != "none"], Path(a.out), photos, cfg)
