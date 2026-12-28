@@ -717,9 +717,8 @@ imagen no se prueba: requeriría la copia de B de X, y entonces B ya es responsa
 
 ## 8. Resultados
 
-Última corrida **completa** disponible: `reports/resilience_2026-12-18.md` (45 fotos).
-No está garantizado que corresponda exactamente al código actual (hubo cambios posteriores en
-`sync.py`); hay que regenerarla antes de citar estos números como definitivos.
+Última corrida **completa**: `reports/resilience_2026-12-28.md` (45 fotos, código actual,
+incluye `steg_*`; 1 h 12 min). Resultado: 1 failed, 51 passed, 1 skipped, sin acusaciones falsas.
 
 ### 8.1 Calidad
 
@@ -729,28 +728,26 @@ PSNR mínimo: **43.5 dB** (≥ 42, pasa).
 
 | Ataque | Tier | Tasa | Umbral | Causa diagnosticada |
 |---|---|---|---|---|
-| `instagram_feed_4x5` | must | 67 % | 95 % | Recorte + reescalado: sync geométrica |
-| `crop_10` | must | 87 % | 95 % | Recorte: sync |
-| `rotate_2` | should | 76 % | 80 % | Rotación: sync |
-| `rotate_5` | should | 78 % | 80 % | Rotación: sync |
-| `crop_mirror_filter_jpeg` | should | 60 % | 80 % | Combina recorte, espejo, filtro y JPEG |
+| `crop_mirror_filter_jpeg` | should | 56 % | 80 % | Combina recorte, espejo, filtro y JPEG 75. Sin diagnosticar |
 
-Todo el resto de `must` y `should` pasa, incluidos todos los JPEG/WebP de plataforma,
-capturas, color, filtros, ruido, sharpen, overlay y `reupload_chain_5` (98 %).
+Todo el resto de `must` y `should` pasa. Respecto de la corrida del 2026-12-18 (fix de sync):
+`instagram_feed_4x5` 67 → 96 %, `crop_10` 87 → 98 %, `rotate_2` 76 → 98 %, `rotate_5` 78 → 98 %.
+También pasan todos los JPEG/WebP de plataforma, capturas, color, filtros, ruido, sharpen,
+overlay y `reupload_chain_5` (98 %).
 
 ### 8.3 Informativos destacados
 
 | Ataque | Tasa | Lectura |
 |---|---|---|
 | `denoise_nlm` | 100 % | Resuelto por el dither `±Δ/4` |
-| `noise_s12` / `blur_2.5` / `jpeg_15` | 100 % / 87 % / 58 % | Margen amplio frente a degradación fuerte |
-| `equalize` | 87 % | — |
-| `crop_40` | 44 % | Límite de la sync con recortes grandes |
-| `perspective_3pct` | 18 % | Fuera del modelo afín (P9) |
+| `noise_s12` / `blur_2.5` / `jpeg_15` | 98 % / 89 % / 62 % | Margen amplio frente a degradación fuerte |
+| `equalize` | 84 % | — |
+| `crop_40` | 47 % | Límite de la sync con recortes grandes |
+| `perspective_3pct` | 29 % | Fuera del modelo afín (P9) |
 | `collage_2x2` / `downscale_640` | 0 % | Escala 0.5 / pérdida de resolución por debajo del período útil |
 | `rewatermark_other_key` | 0 % | Una segunda marca QIM sobre los mismos coeficientes pisa la primera |
 | Colusión k = 2, 3, 5 | 0 % | No se recupera ningún colusor, pero tampoco se acusa a un inocente |
-| `steg_quick` / `steg_robust` / `steg_extreme` | 100 % / 98 % / 91 % | Con DWT activo, 45 fotos. Antes del arreglo (sin DWT): 100 % / 100 % / 93 %. Confianza media 0.75 / 0.54 / 0.26 |
+| `steg_quick` / `steg_robust` / `steg_extreme` | 100 % / 100 % / 93 % | Con DWT activo, 45 fotos, misma corrida que el resto. Confianza media 0.75 / 0.54 / 0.26 |
 
 ### 8.4 Capacidad vs robustez (`reports/capacity.md`, 1 foto, 3 pruebas por celda)
 

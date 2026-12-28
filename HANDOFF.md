@@ -12,8 +12,8 @@ PSNR ≥ 42 dB, no tocar `THRESHOLDS`, `test_stegattack.py` completo, un cambio 
 
 | # | Tarea | Por qué | Sección |
 |---|---|---|---|
-| 1 | Sincronización geométrica: `instagram_feed_4x5` (67 %), `crop_10` (87 %) en `must`; `rotate_2`, `rotate_5`, `crop_mirror_filter_jpeg` en `should` | Únicos fallos contra umbral (`README.md` §8.2) | §2 |
-| 2 | Regenerar la suite completa con el código actual, incluidos `steg_*` en la misma corrida | Los números de `README.md` §8 pueden estar desfasados | §3 |
+| 1 | Sincronización geométrica: `instagram_feed_4x5` (67 %), `crop_10` (87 %) en `must`; `rotate_2`, `rotate_5`, `crop_mirror_filter_jpeg` en `should` | Únicos fallos contra umbral (`README.md` §8.2). **2026-12-28: suite completa, todos los `must` pasan; solo falla `crop_mirror_filter_jpeg` (56 %, `should`)** | §2 |
+| 2 | ~~Regenerar la suite completa con el código actual, incluidos `steg_*` en la misma corrida~~ | Hecho 2026-12-28: `reports/resilience_2026-12-28.md` | §3 |
 | 3 | Deuda de evaluación (capacidad, plataformas reales, falsos positivos con sync) | Amenazas a la validez (`README.md` §9) | §3 |
 | 4 | Implementar la estrategia de resistencia (niveles A–F, H) | `README.md` §7 | §4 |
 | 5 | Registro de ventas + verificación forense | Sin esto, un transplante lleva a una atribución incorrecta | §4, paso 5 |
@@ -42,12 +42,18 @@ Causa raíz conocida de los `-`: la señal periódica que ve la ACF sale de las 
 En fotos muy texturadas el z-score del pico es de 2–5. Las fotos de 1170×2080 (ancho × alto,
 verticales; son las primeras 12 del corpus) son las que más fallan.
 
-Estado medido (2026-12, `--n 12`): none 12/12, crop_10 12/12, rotate_2 9/12, rotate_5 9/12,
-instagram 10/12. Fallan en rotación las fotos 5, 6 y 9. `extract max` ya es **20.8 s** (> 15 s)
-antes de cualquier cambio: cualquier idea que sume intentos tiene que compensar tiempo.
+Estado medido (2026-12-28, `--blind --n 12`, tokens fijos): none, crop_10, rotate_2, rotate_5,
+instagram y screenshot_then_whatsapp **12/12**; `extract max` 11.8 s. Suite completa (45 fotos):
+instagram 96 %, crop_10 98 %, rotate_2/5 98 %, sin acusaciones falsas. **Queda solo
+`crop_mirror_filter_jpeg` (56 %)**, ver 2.4.
 
-Ojo: `sweep` usa `new_token()` aleatorio, así que hay ±2/12 de ruido entre corridas. Antes de
-comparar, fijá el token por foto (pendiente, ver 2.2).
+`sweep` ya usa tokens fijos por foto: dos corridas con el mismo código dan el mismo resultado.
+
+**Ojo con el símbolo `0`**: `sweep` solo mira si `lattice()` devuelve algo, no si es la retícula
+correcta. En instagram, `lattice()` devolvía retículas espurias (z > `MIN_Z`, período 110–210 px
+en vez de 273). Antes de tocar parámetros, usá un **oráculo**: deshacé la geometría conocida del
+ataque, llamá a `extract(..., mask)` y compará con `extract_blind`. Si el oráculo pasa, el problema
+es de sync y no de señal.
 
 ### 2.1 Retícula no detectada (`-`)
 Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
@@ -69,8 +75,9 @@ Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
 | Refinamiento fino de escala/ángulo tras `lattice()` | Aplicado (`_refine_lattice`, ±0.6 % / ±0.3°) |
 | En `_warp`, erosión de la máscara `np.ones((5, 5))` → `(9, 9)` | **Pendiente** |
 | `step` 16 → 17 → 18 | **Pendiente**. Medí el PSNR cada vez (~−0.5 dB por +1) |
-| Tokens fijos por foto en `tools/sweep.py` (derivados del índice) | **Pendiente, hacer primero**: sin esto las diferencias de ±2/12 no significan nada |
-| Traslación subpíxel en `_locate` (parábola sobre los scores de las fases `px±1` y `py±1`) + re-warp con `INTER_CUBIC` en `_warp` | **Pendiente**. Hoy la traslación es entera (±0.5 px de error) y `INTER_LINEAR` atenúa los coeficientes de frecuencia 4 a ~0.71 de su amplitud. Ataca los `0` de instagram |
+| Tokens fijos por foto en `tools/sweep.py` (derivados del índice) | Aplicado |
+| Traslación subpíxel en `_locate` (parábola sobre los scores de las fases `px±1` y `py±1`) + re-warp con `INTER_CUBIC` en `_warp` | Probado y descartado (ver 2.5) |
+| Si `_refine_lattice` rechaza la retícula de `lattice()`, caer a `_scale_search` | Aplicado: instagram 9 → 12/12 |
 | Segundo nivel en `_refine_lattice` (±0.1 % / ±0.05°) | **Pendiente**. Hoy el paso es de 0.2 % / 0.1° y QIM necesita un corrimiento de < 0.5 px |
 
 ### 2.3 Los pilotos no alinean bien
@@ -79,14 +86,19 @@ Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
    por grupo de bit. No es FFT-friendly: solo si 2.3.1 falla.
 
 ### 2.3b Rotación en el respaldo (fotos 5, 6, 9)
-La grilla de `_scale_search` usa ángulos `±1, ±3, ±5, ±7`. Con `rotate_2` el punto más cercano
-está a 1°, lo que da ~4.5 px de corrimiento en el recorte de 512 px, y los pilotos no se traban.
-Refinar los candidatos no alcanza (ver 2.5). **Pendiente**: grilla de lo grueso a lo fino
-(pasos de 1° en un recorte de 256 px, después 512 px y la imagen completa). Medí el tiempo.
+**Resuelto.** Medido: la cuenca de captura de `_locate` es **< 0.5° y < 0.5 % de escala**, tanto
+en 256 como en 512 px (fuera de eso el score cae a ~4, el piso de ruido). La grilla gruesa
+(pasos de 2° y ~4 %, sin 1.0 exacto) nunca cae dentro, y una grilla de 1° tampoco alcanzaría.
+Se agregó a `_scale_search` un barrido solo de ángulo a escala 1 (−7.5° a 7.5°, paso 0.25°, más
+dos refinamientos de 0.125° y 0.0625°). Si traba, se saltea la grilla gruesa. rotate_2/5 9 → 12/12.
 
 ### 2.4 Ataques específicos
 - `screenshot_then_whatsapp`: escala ~0.82 + JPEG. Suele ser señal débil, no sync: probá `step`.
-- `crop_mirror_filter_jpeg`: combina todo. Recién cuando `crop_10` y `mirror` pasen.
+- `crop_mirror_filter_jpeg` (56 %, `should`, umbral 80 %): `crop_frac(0.1)` + espejo + `insta_like`
+  + JPEG 75. `crop_10` (98 %), `mirror` (100 %) e `insta_like_filter` (100 %) pasan por separado:
+  es la combinación. **Siguiente paso**: oráculo (deshacer recorte y espejo, `extract` con máscara)
+  sobre las fotos que fallan, para separar señal débil (JPEG 75 + gamma) de sync. Medilo con
+  `sweep --blind --attacks crop_mirror_filter_jpeg --n 12`.
 - Tier `info` (`crop_40`, `perspective_3pct`, `downscale_640`, `collage_2x2`, `jpeg_15`,
   `blur_2.5`, colusión): no bloquean.
 
@@ -99,6 +111,9 @@ Refinar los candidatos no alcanza (ver 2.5). **Pendiente**: grilla de lo grueso 
   1024×576.
 - **Pasar los candidatos de `_scale_search` por `_refine_lattice`**: las rotaciones no mejoran
   (siguen fallando las mismas fotos) y `extract max` pasa de 20.8 a 28.5 s.
+- **`INTER_LINEAR` → `INTER_CUBIC` en `_warp`**: resultado idéntico (instagram 9/12).
+- **Traslación subpíxel en `_locate`** (parábola + desplazamiento fraccionario con `INTER_CUBIC`):
+  resultado idéntico. Los `0` de instagram no eran de precisión sino de retícula espuria.
 - **Ampliar el rango de `_scale_search` de 0.6–1.6 a 0.5–2.2**: sin efecto. Con fotos
   apaisadas, Instagram queda a escala 1.78 y aun así la ACF encuentra la retícula: los fallos son
   `0` y nunca llegan al respaldo. El recorte sí cambia la escala de trabajo (por `_work_size`),
@@ -509,3 +524,11 @@ celdas rojas en "Resultado".
 | 2026-12 | candidatos de `_scale_search` también por `_refine_lattice` | none, rotate_2, rotate_5, instagram | 12 / 9 / 9 / 8; mismas fotos fallan en rotación; `extract max` 28.5 s. Ojo: `sweep` usa `new_token()` aleatorio → ruido de ±2/12 entre corridas (instagram 10→8 es ruido: ese camino no cambió) | no |
 | 2026-12 | rango `_scale_search` 0.6–1.6 → 0.5–2.2 (90 pasos) | instagram sobre las fotos rotadas 90° (apaisadas, escala relativa 1.78), 8 fotos, tokens fijos | 6/8 antes y después, mismo tiempo: los fallos son `0` (ACF ok, decodificación falla), nunca llegan al respaldo | no |
 | 2026-12 | tokens fijos por foto en `tools/sweep.py` (`sha256(b"sweep%d" % i)[:8]`); nueva línea base `--blind --n 12` | none, crop_10, rotate_2, rotate_5, instagram | 12 / 12 / 9 / 9 / 9; rotación `-` en fotos 6, 7, 10 (1-indexado); instagram `0` en 10, 11, 12; PSNR min 43.5; `extract max` 20.8 s | sí |
+| 2026-12 | `_warp` `INTER_LINEAR` → `INTER_CUBIC` | mismos 5 | idéntico; 21.0 s | no |
+| 2026-12 | traslación subpíxel en `_locate` + shift fraccionario cúbico | mismos 5 | idéntico; 21.2 s | no |
+| 2026-12 | diagnóstico con oráculo (deshacer geometría + `extract` con máscara) | instagram fotos 9–12, rotate_2/5 fotos 1, 6, 7, 10 | oráculo ok en todas (conf 0.70–0.84): no es señal. Instagram: `lattice()` da retícula espuria y `_refine_lattice` la rechaza sin caer al respaldo. Rotación: cuenca de `_locate` < 0.5° / < 0.5 %, la grilla gruesa no cae dentro | — |
+| 2026-12 | `align`: si `_refine_lattice` devuelve `None`, usar `_scale_search` | mismos 5 | 12 / 12 / 9 / 9 / **12**; 31.4 s | sí |
+| 2026-12 | `_scale_search`: barrido de ángulo a escala 1 (paso 0.25° + 2 refinamientos), saltea grilla gruesa si traba | + screenshot_then_whatsapp | **12 / 12 / 12 / 12 / 12 / 12**; 32.7 s | sí |
+| 2026-12 | `_locate`: `cv2.polarToCart` en `float32`/`complex64` en vez de `np.exp` `complex128` + `np.stack` (315 → 150 ms por llamada) | mismos 6 | idéntico; 17.9 s | sí |
+| 2026-12 | `_scale_search`: return temprano si la búsqueda de escala pura traba | mismos 6 | idéntico (todo 12/12), PSNR min 43.5; **11.8 s**; tests rápidos 23 passed | sí |
+| 2026-12-28 | suite completa con el código actual (45 fotos, 1 h 12 min) | todos | 1 failed / 51 passed / 1 skipped; sin acusaciones falsas. instagram 67→96 %, crop_10 87→98 %, rotate_2 76→98 %, rotate_5 78→98 %; `crop_mirror_filter_jpeg` 60→56 % (FAIL); steg 100/100/93 %. `reports/resilience_2026-12-28.md` | — |

@@ -129,6 +129,7 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
     if best >= MIN_LOCK:
         s, d = refine(bs, 0.0, dd=0.0)
         cand.append(s * rot(d) * p)
+        return cand
     best, bd = -np.inf, 0.0
     for d in np.arange(-7.5, 7.51, 0.25):
         score = probe(rot(d), sub)
@@ -207,8 +208,12 @@ def _locate(img: np.ndarray, mask: np.ndarray, kernels: np.ndarray, ref: np.ndar
     T = ref.shape[0]
     box = np.full((8, 8), 1 / 64, np.float32)
     valid = cv2.filter2D(mask, -1, box, anchor=(0, 0), borderType=cv2.BORDER_CONSTANT) > 0.999
-    phase = np.stack([np.exp(2j * np.pi / q * cv2.filter2D(img, -1, k, anchor=(0, 0), borderType=cv2.BORDER_CONSTANT))
-                      for k in kernels], -1) * valid[..., None]
+    v = valid.astype(np.float32)
+    phase = np.empty(img.shape + (len(kernels),), np.complex64)
+    for i, k in enumerate(kernels):
+        ang = np.float32(2 * np.pi / q) * cv2.filter2D(img.astype(np.float32), -1, k, anchor=(0, 0),
+                                                        borderType=cv2.BORDER_CONSTANT)
+        phase[..., i].real, phase[..., i].imag = cv2.polarToCart(v, ang)
     Fd = np.fft.fft2(ref, axes=(0, 1))
     best = (-np.inf, 0, 0)
     for py in range(8):
