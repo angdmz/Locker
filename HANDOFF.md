@@ -39,7 +39,15 @@ docker run --rm -v "${PWD}:/app" -w /app locker-poc python -m tools.sweep --blin
 | `extract max` > 15 s | Demasiados intentos | Bajá `tries` en `align` |
 
 Causa raíz conocida de los `-`: la señal periódica que ve la ACF sale de las **zonas planas**.
-En fotos muy texturadas el z-score del pico es de 2–5. Las fotos de 2080×1170 son las que más fallan.
+En fotos muy texturadas el z-score del pico es de 2–5. Las fotos de 1170×2080 (ancho × alto,
+verticales; son las primeras 12 del corpus) son las que más fallan.
+
+Estado medido (2026-12, `--n 12`): none 12/12, crop_10 12/12, rotate_2 9/12, rotate_5 9/12,
+instagram 10/12. Fallan en rotación las fotos 5, 6 y 9. `extract max` ya es **20.8 s** (> 15 s)
+antes de cualquier cambio: cualquier idea que sume intentos tiene que compensar tiempo.
+
+Ojo: `sweep` usa `new_token()` aleatorio, así que hay ±2/12 de ruido entre corridas. Antes de
+comparar, fijá el token por foto (pendiente, ver 2.2).
 
 ### 2.1 Retícula no detectada (`-`)
 Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
@@ -61,11 +69,20 @@ Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
 | Refinamiento fino de escala/ángulo tras `lattice()` | Aplicado (`_refine_lattice`, ±0.6 % / ±0.3°) |
 | En `_warp`, erosión de la máscara `np.ones((5, 5))` → `(9, 9)` | **Pendiente** |
 | `step` 16 → 17 → 18 | **Pendiente**. Medí el PSNR cada vez (~−0.5 dB por +1) |
+| Tokens fijos por foto en `tools/sweep.py` (derivados del índice) | **Pendiente, hacer primero**: sin esto las diferencias de ±2/12 no significan nada |
+| Traslación subpíxel en `_locate` (parábola sobre los scores de las fases `px±1` y `py±1`) + re-warp con `INTER_CUBIC` en `_warp` | **Pendiente**. Hoy la traslación es entera (±0.5 px de error) y `INTER_LINEAR` atenúa los coeficientes de frecuencia 4 a ~0.71 de su amplitud. Ataca los `0` de instagram |
+| Segundo nivel en `_refine_lattice` (±0.1 % / ±0.05°) | **Pendiente**. Hoy el paso es de 0.2 % / 0.1° y QIM necesita un corrimiento de < 0.5 px |
 
 ### 2.3 Los pilotos no alinean bien
 1. `PILOT_FRACTION`: 0.1 → 0.2. Le saca capacidad al mensaje: corré los tests rápidos.
 2. Alternativa: en `_locate` usá `q = step` también para slots de header/mensaje, con `|suma|`
    por grupo de bit. No es FFT-friendly: solo si 2.3.1 falla.
+
+### 2.3b Rotación en el respaldo (fotos 5, 6, 9)
+La grilla de `_scale_search` usa ángulos `±1, ±3, ±5, ±7`. Con `rotate_2` el punto más cercano
+está a 1°, lo que da ~4.5 px de corrimiento en el recorte de 512 px, y los pilotos no se traban.
+Refinar los candidatos no alcanza (ver 2.5). **Pendiente**: grilla de lo grueso a lo fino
+(pasos de 1° en un recorte de 256 px, después 512 px y la imagen completa). Medí el tiempo.
 
 ### 2.4 Ataques específicos
 - `screenshot_then_whatsapp`: escala ~0.82 + JPEG. Suele ser señal débil, no sync: probá `step`.
@@ -80,6 +97,12 @@ Medí con `--blind --attacks crop_10,rotate_5,instagram_feed_4x5 --n 12`.
 - **Otros filtros antes de la ACF** (mediana 3/5, bilateral, signo, banda DCT): sin mejora.
 - `tile=64`: el período de 512 px no entra en el rango de lags (0.7·576 = 403) de imágenes de
   1024×576.
+- **Pasar los candidatos de `_scale_search` por `_refine_lattice`**: las rotaciones no mejoran
+  (siguen fallando las mismas fotos) y `extract max` pasa de 20.8 a 28.5 s.
+- **Ampliar el rango de `_scale_search` de 0.6–1.6 a 0.5–2.2**: sin efecto. Con fotos
+  apaisadas, Instagram queda a escala 1.78 y aun así la ACF encuentra la retícula: los fallos son
+  `0` y nunca llegan al respaldo. El recorte sí cambia la escala de trabajo (por `_work_size`),
+  pero no es el cuello de botella.
 
 ### 2.6 Tabla de parámetros
 
@@ -443,7 +466,11 @@ docker run --rm -v "${PWD}:/app" -w /app locker-poc python -m resilience.stegatt
 - `campo=valor`: override de `Config`, por ejemplo `step=18 tile=24`.
 - Salida por foto: `1` = ok · `0` = retícula detectada pero falló la decodificación ·
   `-` = retícula NO detectada.
-- Con `--n 12` tarda 1–2 min. Usá 12–16 fotos para iterar y la suite completa solo para confirmar.
+- Con `--n 12` y `--blind`, 4–5 ataques tardan **~10 min** (no 1–2). Usá 12–16 fotos para iterar y
+  la suite completa solo para confirmar.
+- El token es aleatorio por corrida (`new_token()`): ±2/12 de ruido entre corridas idénticas.
+- Las primeras 12 fotos de `testdata/photos` son todas 1170×2080 (verticales). Para probar
+  fotos apaisadas, rotalas 90° antes de marcar (script por stdin, ver §6).
 
 Perfiles de ejecución estimados: smoke (4 fotos) pocos minutos; iteración por familia 1–3 min;
 exploración (combo/order/gen/budget con 8–12 fotos) 20–60 min; completa > 20 min. Medilos en
@@ -478,3 +505,7 @@ celdas rojas en "Resultado".
 | 2026-12 | dither ±step/4 + pilotos 10% | directa: discord,denoise,jpeg_30,whatsapp → 16/16 c/u; blind: none 12/12, crop_10 6/12, rotate_5 7/12, instagram 6/12, screenshot 9/12; PSNR min 43.5 | regresión webp/denoise resuelta, sync no peor | sí |
 | 2026-12 | fix `stegattack.dwt_threshold` + `test_pipeline_breaks_watermark` invertido a `test_watermark_survives_pipeline` | tests rápidos | 23 passed | sí |
 | 2026-12 | re-medición `steg_*` con DWT activo (`-k steg_`, 45 fotos, 17 min) | steg_quick / steg_robust / steg_extreme | 100% / 98% / 91% (antes sin DWT: 100 / 100 / 93); conf. 0.75 / 0.54 / 0.26; sin acusaciones falsas. CSV en `reports/resilience_steg.csv` | sí |
+| 2026-12 | baseline sweep `--blind --n 12` (las 12 fotos son 1170×2080 verticales) | none, crop_10, rotate_2, rotate_5, instagram | 12 / 12 / 9 / 9 / 10 de 12; fallos de rotación en fotos 5, 6, 9; `extract max` 20.8 s (ya > 15 s) | — |
+| 2026-12 | candidatos de `_scale_search` también por `_refine_lattice` | none, rotate_2, rotate_5, instagram | 12 / 9 / 9 / 8; mismas fotos fallan en rotación; `extract max` 28.5 s. Ojo: `sweep` usa `new_token()` aleatorio → ruido de ±2/12 entre corridas (instagram 10→8 es ruido: ese camino no cambió) | no |
+| 2026-12 | rango `_scale_search` 0.6–1.6 → 0.5–2.2 (90 pasos) | instagram sobre las fotos rotadas 90° (apaisadas, escala relativa 1.78), 8 fotos, tokens fijos | 6/8 antes y después, mismo tiempo: los fallos son `0` (ACF ok, decodificación falla), nunca llegan al respaldo | no |
+| 2026-12 | tokens fijos por foto en `tools/sweep.py` (`sha256(b"sweep%d" % i)[:8]`); nueva línea base `--blind --n 12` | none, crop_10, rotate_2, rotate_5, instagram | 12 / 12 / 9 / 9 / 9; rotación `-` en fotos 6, 7, 10 (1-indexado); instagram `0` en 10, 11, 12; PSNR min 43.5; `extract max` 20.8 s | sí |

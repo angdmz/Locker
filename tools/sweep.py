@@ -1,6 +1,7 @@
 import argparse
 import dataclasses
 import glob
+import hashlib
 import io
 import time
 
@@ -34,9 +35,9 @@ def main() -> None:
     photos = sorted(glob.glob("testdata/photos/*"))[:args.n]
     res = {i: "" for i in ids}
     psnr, times = [], []
-    for p in photos:
+    for n, p in enumerate(photos):
         orig = wm.load(p)
-        tok = wm.new_token()
+        tok = hashlib.sha256(b"sweep%d" % n).digest()[:wm.TOKEN_LEN]
         marked = wm.load(io.BytesIO(wm.encode(wm.embed(orig, tok, KEY, cfg))))
         psnr.append(10 * np.log10(255 ** 2 / np.mean((orig.astype(float) - marked) ** 2)))
         for i in ids:

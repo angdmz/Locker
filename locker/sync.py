@@ -15,11 +15,8 @@ def align(y: np.ndarray, kernels: np.ndarray, ref: np.ndarray, q: float,
     s0 = min(1.0, ANALYSIS_SIDE / max(y.shape))
     a = y if s0 >= 1 else cv2.resize(y, (round(y.shape[1] * s0), round(y.shape[0] * s0)), interpolation=cv2.INTER_AREA)
     lat = lattice(highpass(a), p)
-    if lat is None:
-        lats = _scale_search(a, p, kernels, ref, q)
-    else:
-        refined = _refine_lattice(a, lat, p, kernels, ref, q)
-        lats = [] if refined is None else [refined]
+    refined = None if lat is None else _refine_lattice(a, lat, p, kernels, ref, q)
+    lats = _scale_search(a, p, kernels, ref, q) if refined is None else [refined]
     found = []
     for lat in lats:
         canon, mask = _warp(a, lat / p)
@@ -132,6 +129,19 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
     if best >= MIN_LOCK:
         s, d = refine(bs, 0.0, dd=0.0)
         cand.append(s * rot(d) * p)
+    best, bd = -np.inf, 0.0
+    for d in np.arange(-7.5, 7.51, 0.25):
+        score = probe(rot(d), sub)
+        if score > best:
+            best, bd = score, d
+    if best >= MIN_LOCK:
+        for dd in (0.125, 0.0625):
+            for d in (bd - dd, bd + dd):
+                score = probe(rot(d), sub)
+                if score > best:
+                    best, bd = score, d
+        cand.append(rot(bd) * p)
+        return cand
     best, bs, bd = -np.inf, 1.0, 0.0
     for s in np.geomspace(0.85, 1.18, 8):
         for d in (-7, -5, -3, -1, 1, 3, 5, 7):
