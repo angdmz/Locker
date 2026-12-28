@@ -12,7 +12,7 @@ PSNR ≥ 42 dB, no tocar `THRESHOLDS`, `test_stegattack.py` completo, un cambio 
 
 | # | Tarea | Por qué | Sección |
 |---|---|---|---|
-| 1 | Sincronización geométrica: `instagram_feed_4x5` (67 %), `crop_10` (87 %) en `must`; `rotate_2`, `rotate_5`, `crop_mirror_filter_jpeg` en `should` | Únicos fallos contra umbral (`README.md` §8.2). **2026-12-28: suite completa, todos los `must` pasan; solo falla `crop_mirror_filter_jpeg` (56 %, `should`)** | §2 |
+| 1 | ~~Sincronización geométrica: `instagram_feed_4x5` (67 %), `crop_10` (87 %) en `must`; `rotate_2`, `rotate_5`, `crop_mirror_filter_jpeg` en `should`~~ | **Hecho 2026-12-28**: suite completa 52 passed / 1 skipped, ningún fallo contra umbral (`reports/resilience_2026-12-28_1310.md`). Mejoras opcionales en §2 (tiempo del barrido de ángulo, ideas pendientes de 2.1/2.2) | §2 |
 | 2 | ~~Regenerar la suite completa con el código actual, incluidos `steg_*` en la misma corrida~~ | Hecho 2026-12-28: `reports/resilience_2026-12-28.md` | §3 |
 | 3 | Deuda de evaluación (capacidad, plataformas reales, falsos positivos con sync) | Amenazas a la validez (`README.md` §9) | §3 |
 | 4 | Implementar la estrategia de resistencia (niveles A–F, H) | `README.md` §7 | §4 |
@@ -44,8 +44,8 @@ verticales; son las primeras 12 del corpus) son las que más fallan.
 
 Estado medido (2026-12-28, `--blind --n 12`, tokens fijos): none, crop_10, rotate_2, rotate_5,
 instagram y screenshot_then_whatsapp **12/12**; `extract max` 11.8 s. Suite completa (45 fotos):
-instagram 96 %, crop_10 98 %, rotate_2/5 98 %, sin acusaciones falsas. **Queda solo
-`crop_mirror_filter_jpeg` (56 %)**, ver 2.4.
+instagram 96 %, crop_10 98 %, rotate_2/5 98 %, sin acusaciones falsas. `crop_mirror_filter_jpeg`
+56 → 91 % (45 fotos, `-k`), ver 2.4. `extract max` 13.5 s.
 
 `sweep` ya usa tokens fijos por foto: dos corridas con el mismo código dan el mismo resultado.
 
@@ -96,9 +96,13 @@ dos refinamientos de 0.125° y 0.0625°). Si traba, se saltea la grilla gruesa. 
 - `screenshot_then_whatsapp`: escala ~0.82 + JPEG. Suele ser señal débil, no sync: probá `step`.
 - `crop_mirror_filter_jpeg` (56 %, `should`, umbral 80 %): `crop_frac(0.1)` + espejo + `insta_like`
   + JPEG 75. `crop_10` (98 %), `mirror` (100 %) e `insta_like_filter` (100 %) pasan por separado:
-  es la combinación. **Siguiente paso**: oráculo (deshacer recorte y espejo, `extract` con máscara)
-  sobre las fotos que fallan, para separar señal débil (JPEG 75 + gamma) de sync. Medilo con
-  `sweep --blind --attacks crop_mirror_filter_jpeg --n 12`.
+  es la combinación. **Resuelto (91 %)**: el oráculo pasa en 12/12 (conf 0.52–0.68), así que era
+  sync. Con JPEG 75 + `insta_like`, `lattice()` devuelve `None` y se cae a `_scale_search`, cuyo
+  `probe` solo evaluaba `t=0`: con espejo hace falta `t=4`. Ahora `probe` toma el máximo de
+  `t ∈ {0, 4}` (espejo horizontal; el vertical no queda cubierto en el respaldo).
+  Eso subió `extract max` a 16.2 s. Se resolvió reutilizando el `t` ganador de la búsqueda
+  gruesa en `refine` y en los refinamientos de ángulo: 13.5 s. El barrido de ángulo sigue en
+  254 llamadas a `_locate` (rotate_2/5 en el respaldo, ~13 s): es el próximo cuello de botella.
 - Tier `info` (`crop_40`, `perspective_3pct`, `downscale_640`, `collage_2x2`, `jpeg_15`,
   `blur_2.5`, colusión): no bloquean.
 
@@ -532,3 +536,7 @@ celdas rojas en "Resultado".
 | 2026-12 | `_locate`: `cv2.polarToCart` en `float32`/`complex64` en vez de `np.exp` `complex128` + `np.stack` (315 → 150 ms por llamada) | mismos 6 | idéntico; 17.9 s | sí |
 | 2026-12 | `_scale_search`: return temprano si la búsqueda de escala pura traba | mismos 6 | idéntico (todo 12/12), PSNR min 43.5; **11.8 s**; tests rápidos 23 passed | sí |
 | 2026-12-28 | suite completa con el código actual (45 fotos, 1 h 12 min) | todos | 1 failed / 51 passed / 1 skipped; sin acusaciones falsas. instagram 67→96 %, crop_10 87→98 %, rotate_2 76→98 %, rotate_5 78→98 %; `crop_mirror_filter_jpeg` 60→56 % (FAIL); steg 100/100/93 %. `reports/resilience_2026-12-28.md` | — |
+| 2026-12-28 | oráculo sobre `crop_mirror_filter_jpeg` (12 fotos; variantes sin insta, sin JPEG, sin espejo) | crop_mirror_filter_jpeg | oráculo 12/12 en todas las variantes, blind 8/12: es sync. Fotos 6, 7, 10, 12: `lattice()` = `None`, `_scale_search` = `[]`, aunque `_locate` con la A verdadera da 12–14 en `t=4` | — |
+| 2026-12-28 | `_scale_search.probe`: máximo de `_locate` sobre `t ∈ {0, 4}` | sweep: los 6 de siempre + crop_mirror_filter_jpeg; `-k "crop_mirror or mirror or crop_10"` (45 fotos) | sweep: todo 12/12 (crop_mirror 8→12), PSNR min 43.5, **16.1 s**; 45 fotos: crop_mirror 56→**91 %**, crop_10 98 %, mirror 100 %, sin acusaciones falsas; tests rápidos 23 passed | sí |
+| 2026-12-28 | `_scale_search`: `probe` devuelve `(score, t)`; `refine` y refinamientos de ángulo usan solo el `t` ganador | 6 ataques (crop_10, rotate_2/5, instagram, screenshot, crop_mirror) × 12 fotos, tiempo y llamadas a `_locate` por foto | 72/72 ok; respaldo de escala 184 → 156 llamadas, instagram con retícula rechazada 192 → 164; máx **16.2 → 13.5 s**; tests rápidos 23 passed | sí |
+| 2026-12-28 | suite completa tras los dos cambios de `_scale_search` (45 fotos, 2 h 1 min) | todos | **52 passed / 1 skipped**, sin acusaciones falsas. crop_mirror 56→**96 %**, instagram 98 %, crop_10 96 %, crop_25 96 %, rotate_2/5 98 %, screenshot_then_whatsapp 93 %; resto dentro de ±1–3 fotos (tokens aleatorios). `reports/resilience_2026-12-28_1310.md`, log `reports/suite_2026-12-28_1310.log` | — |

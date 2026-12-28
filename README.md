@@ -24,10 +24,9 @@ correcto o `None`. La imperceptibilidad mínima exigida es **PSNR ≥ 42 dB** (m
 
 Se evalúa contra 47 transformaciones (plataformas simuladas, ataques de usuario, ataques
 adversariales y un pipeline de destrucción esteganográfica con control de SSIM), más colusión
-por promedio, sobre un corpus de 45 fotos. En la última corrida completa sobreviven todas las
-transformaciones de plataforma salvo `instagram_feed_4x5` (67 %), y los fallos remanentes se
-concentran en recortes y rotaciones (sincronización geométrica). No se observó ninguna
-acusación falsa.
+por promedio, sobre un corpus de 45 fotos. En la última corrida completa pasan todos los tests
+`must` y `should`; los fallos remanentes son del tier `info` (recortes grandes, perspectiva,
+collage, reducción fuerte, colusión). No se observó ninguna acusación falsa.
 
 ### Uso rápido
 
@@ -213,9 +212,10 @@ En orden, se detiene en el primer resultado válido:
       subpíxel (parábola) y chequeo de período mitad.
    3. Si hay retícula: `_refine_lattice` exige que la fase del mosaico se "trabe"
       (score ≥ `MIN_LOCK = 6`) y hace una búsqueda fina de ±0.6 % en escala y ±0.3° en ángulo.
-   4. Si **no** hay retícula: `_scale_search` sobre un recorte central de 512 px: 60 escalas en
-      [0.6, 1.6] sin rotación, más 8 escalas × 8 ángulos (±1…7°), con refinamiento por
-      coordenadas.
+   4. Si **no** hay retícula (o `_refine_lattice` la rechaza): `_scale_search` sobre un recorte
+      central de 512 px: 60 escalas en [0.6, 1.6] sin rotación; si no traba, ángulos de −7.5° a
+      7.5° (paso 0.25°) a escala 1; si tampoco, 8 escalas × 8 ángulos (±1…7°). Cada prueba evalúa
+      la imagen y su espejo horizontal; los refinamientos usan solo la orientación ganadora.
    5. `_warp`: deshace la afín → imagen canónica + máscara de validez (erosionada 5×5).
    6. `_locate`: para las 8 orientaciones y las 64 fases de bloque, calcula la fase compleja
       `exp(2πi·c/Δ)` de los 6 coeficientes en cada posición, la **pliega módulo el mosaico** y
@@ -717,8 +717,9 @@ imagen no se prueba: requeriría la copia de B de X, y entonces B ya es responsa
 
 ## 8. Resultados
 
-Última corrida **completa**: `reports/resilience_2026-12-28.md` (45 fotos, código actual,
-incluye `steg_*`; 1 h 12 min). Resultado: 1 failed, 51 passed, 1 skipped, sin acusaciones falsas.
+Última corrida **completa**: `reports/resilience_2026-12-28_1310.md` (45 fotos, código actual,
+incluye `steg_*`; 2 h 1 min; log en `reports/suite_2026-12-28_1310.log`). Resultado: 52 passed,
+1 skipped (`test_real_platform`, sin casos), sin acusaciones falsas.
 
 ### 8.1 Calidad
 
@@ -726,24 +727,23 @@ PSNR mínimo: **43.5 dB** (≥ 42, pasa).
 
 ### 8.2 Fallos contra umbral
 
-| Ataque | Tier | Tasa | Umbral | Causa diagnosticada |
-|---|---|---|---|---|
-| `crop_mirror_filter_jpeg` | should | 56 % | 80 % | Combina recorte, espejo, filtro y JPEG 75. Sin diagnosticar |
+Ninguno: pasan todos los `must` y `should`. Los más ajustados son `screenshot_then_whatsapp`
+(93 %), `crop_10` y `crop_25` (96 %), `instagram_feed_4x5`, `rotate_2` y `rotate_5` (98 %).
 
-Todo el resto de `must` y `should` pasa. Respecto de la corrida del 2026-12-18 (fix de sync):
-`instagram_feed_4x5` 67 → 96 %, `crop_10` 87 → 98 %, `rotate_2` 76 → 98 %, `rotate_5` 78 → 98 %.
-También pasan todos los JPEG/WebP de plataforma, capturas, color, filtros, ruido, sharpen,
-overlay y `reupload_chain_5` (98 %).
+`crop_mirror_filter_jpeg` pasó de 56 a **96 %** (umbral 80 %). La causa era que el respaldo de
+sync (`_scale_search`) no probaba la imagen espejada. Respecto de la corrida del 2026-12-18:
+`instagram_feed_4x5` 67 → 98 %, `crop_10` 87 → 96 %, `rotate_2` 76 → 98 %, `rotate_5` 78 → 98 %.
+Los tokens son aleatorios por corrida: diferencias de 1–3 fotos (2–7 %) entre corridas son ruido.
 
 ### 8.3 Informativos destacados
 
 | Ataque | Tasa | Lectura |
 |---|---|---|
 | `denoise_nlm` | 100 % | Resuelto por el dither `±Δ/4` |
-| `noise_s12` / `blur_2.5` / `jpeg_15` | 98 % / 89 % / 62 % | Margen amplio frente a degradación fuerte |
-| `equalize` | 84 % | — |
+| `noise_s12` / `blur_2.5` / `jpeg_15` | 98 % / 84 % / 69 % | Margen amplio frente a degradación fuerte |
+| `equalize` | 87 % | — |
 | `crop_40` | 47 % | Límite de la sync con recortes grandes |
-| `perspective_3pct` | 29 % | Fuera del modelo afín (P9) |
+| `perspective_3pct` | 22 % | Fuera del modelo afín (P9) |
 | `collage_2x2` / `downscale_640` | 0 % | Escala 0.5 / pérdida de resolución por debajo del período útil |
 | `rewatermark_other_key` | 0 % | Una segunda marca QIM sobre los mismos coeficientes pisa la primera |
 | Colusión k = 2, 3, 5 | 0 % | No se recupera ningún colusor, pero tampoco se acusa a un inocente |
@@ -761,8 +761,7 @@ overlay y `reupload_chain_5` (98 %).
 
 ## 9. Limitaciones y amenazas a la validez
 
-1. **Tasas `steg_*` en corrida aparte** (`reports/resilience_steg.csv`): con DWT activo, pero
-   no en la misma corrida que el resto de la suite.
+1. **Tokens aleatorios por corrida** en la suite: ±1–3 fotos de ruido entre corridas idénticas.
 2. **`stegattack.jpeg_recompress`** pasa RGB a `cv2.imencode` (que espera BGR): la luma que
    cuantiza el JPEG no es exactamente la de la marca → ataque algo más débil de lo nominal.
 3. **Semillas fijas** en ruido y LSB: subestiman la varianza entre fotos.
@@ -773,7 +772,7 @@ overlay y `reupload_chain_5` (98 %).
 6. **Plataformas simuladas**, no reales (A3); `test_real_platform` está vacío.
 7. **Corpus de 45 fotos** de un solo origen; la sync depende del contenido (P8).
 8. **Capacidad** medida con 1 foto y `min_repeat = 1`.
-9. **Resultados posiblemente desfasados** respecto del código actual (§8).
+9. **Tiempo de `extract_blind`**: hasta ~13.5 s por imagen cuando se usa el respaldo de sync.
 10. **Ataques conocidos sin cubrir**: transplante (H6), re-cuantización de caja blanca (H7),
     regeneración generativa, deformaciones locales (elástica con período corto, perspectiva).
 11. **Sin registro de ventas ni verificación de contenido** (P4): hoy un transplante exitoso

@@ -102,18 +102,18 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
         r = np.deg2rad(deg)
         return np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])
 
-    def probe(A: np.ndarray, img: np.ndarray = a) -> float:
+    def probe(A: np.ndarray, img: np.ndarray = a, ts: tuple[int, ...] = (0, 4)) -> tuple[float, int]:
         canon, mask = _warp(img, A)
         if canon is None:
-            return -np.inf
-        return _locate(canon, mask, kernels, ref, q)[0]
+            return -np.inf, 0
+        return max((_locate(_dihedral(canon, t), _dihedral(mask, t), kernels, ref, q)[0], t) for t in ts)
 
-    def refine(s: float, d: float, dd: float = 1.5) -> tuple[float, float]:
-        best, bs, bd = probe(s * rot(d)), s, d
+    def refine(s: float, d: float, t: int, dd: float = 1.5) -> tuple[float, float]:
+        best, bs, bd = probe(s * rot(d), ts=(t,))[0], s, d
         ds = 0.05
         for _ in range(3):
             for s_, d_ in ((bs * m, bd + e) for m in (1 - ds, 1, 1 + ds) for e in (-dd, 0, dd)):
-                score = probe(s_ * rot(d_))
+                score = probe(s_ * rot(d_), ts=(t,))[0]
                 if score > best:
                     best, bs, bd = score, s_, d_
             ds, dd = ds / 3, dd / 3
@@ -121,36 +121,36 @@ def _scale_search(a: np.ndarray, p: int, kernels: np.ndarray, ref: np.ndarray,
 
     sub = _center_crop(a, SEARCH_SIDE)
     cand = []
-    best = -np.inf
+    best, bt = -np.inf, 0
     for s in np.geomspace(0.6, 1.6, 60):
-        score = probe(s * np.eye(2), sub)
+        score, t = probe(s * np.eye(2), sub)
         if score > best:
-            best, bs = score, s
+            best, bs, bt = score, s, t
     if best >= MIN_LOCK:
-        s, d = refine(bs, 0.0, dd=0.0)
+        s, d = refine(bs, 0.0, bt, dd=0.0)
         cand.append(s * rot(d) * p)
         return cand
-    best, bd = -np.inf, 0.0
+    best, bd, bt = -np.inf, 0.0, 0
     for d in np.arange(-7.5, 7.51, 0.25):
-        score = probe(rot(d), sub)
+        score, t = probe(rot(d), sub)
         if score > best:
-            best, bd = score, d
+            best, bd, bt = score, d, t
     if best >= MIN_LOCK:
         for dd in (0.125, 0.0625):
             for d in (bd - dd, bd + dd):
-                score = probe(rot(d), sub)
+                score = probe(rot(d), sub, (bt,))[0]
                 if score > best:
                     best, bd = score, d
         cand.append(rot(bd) * p)
         return cand
-    best, bs, bd = -np.inf, 1.0, 0.0
+    best, bs, bd, bt = -np.inf, 1.0, 0.0, 0
     for s in np.geomspace(0.85, 1.18, 8):
         for d in (-7, -5, -3, -1, 1, 3, 5, 7):
-            score = probe(s * rot(d), sub)
+            score, t = probe(s * rot(d), sub)
             if score > best:
-                best, bs, bd = score, s, d
+                best, bs, bd, bt = score, s, d, t
     if best >= MIN_LOCK:
-        s, d = refine(bs, bd)
+        s, d = refine(bs, bd, bt)
         cand.append(s * rot(d) * p)
     return cand
 
